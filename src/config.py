@@ -67,6 +67,7 @@ SLACK_REFUND_CHANNEL_ID: str = (
     or (SLACK_CHANNEL_IDS[0] if SLACK_CHANNEL_IDS else "")
 )
 SLACK_SIGNING_SECRET: str   = os.getenv("SLACK_SIGNING_SECRET", "").strip()
+SLACK_APP_TOKEN: str        = os.getenv("SLACK_APP_TOKEN", "").strip()
 WEBHOOK_API_TOKEN: str      = os.getenv("WEBHOOK_API_TOKEN", "").strip()
 WEBHOOK_HOST: str           = os.getenv("WEBHOOK_HOST", "127.0.0.1").strip() or "127.0.0.1"
 WEBHOOK_PORT: int           = int(os.getenv("WEBHOOK_PORT", "8081"))

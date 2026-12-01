@@ -18,7 +18,11 @@ import threading
 from urllib.parse import parse_qs
 
 import uvicorn
+from slack_sdk import WebClient
 from slack_sdk.signature import SignatureVerifier
+from slack_sdk.socket_mode import SocketModeClient
+from slack_sdk.socket_mode.request import SocketModeRequest
+from slack_sdk.socket_mode.response import SocketModeResponse
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -26,6 +30,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from src.config import (
+    SLACK_APP_TOKEN,
+    SLACK_BOT_TOKEN,
     SLACK_SIGNING_SECRET,
     WEBHOOK_API_TOKEN,
     WEBHOOK_HOST,
@@ -61,45 +67,21 @@ async def health_endpoint(request: Request) -> JSONResponse:
             "status": "ok",
             "server": "ecommerce-nextjs-mcp-webhook",
             "slack_signing_configured": bool(SLACK_SIGNING_SECRET),
+            "slack_socket_mode_configured": bool(SLACK_APP_TOKEN),
             "api_token_configured": bool(WEBHOOK_API_TOKEN),
             "mongodb": mongo,
         }
     )
 
 
-async def slack_interactivity_endpoint(request: Request) -> JSONResponse:
-    """
-    Receive Slack Block Kit button clicks (Approve / Reject refund),
-    verify X-Slack-Signature, and finalize the refund in MongoDB.
-    """
-    if not SLACK_SIGNING_SECRET:
-        return JSONResponse(
-            {"error": "SLACK_SIGNING_SECRET is not configured on the server."},
-            status_code=500,
-        )
-
-    raw_body = (await request.body()).decode("utf-8", errors="replace")
-    verifier = SignatureVerifier(SLACK_SIGNING_SECRET)
-    headers = {k.lower(): v for k, v in request.headers.items()}
-    if not verifier.is_valid_request(raw_body, headers):
-        return JSONResponse({"error": "Invalid Slack signature."}, status_code=401)
-
-    form = parse_qs(raw_body)
-    payload_raw = (form.get("payload") or [""])[0]
-    if not payload_raw:
-        return JSONResponse({"error": "Missing Slack payload."}, status_code=400)
-
-    try:
-        payload = json.loads(payload_raw)
-    except json.JSONDecodeError:
-        return JSONResponse({"error": "Malformed JSON payload."}, status_code=400)
-
+def _process_slack_interaction_payload(payload: dict) -> dict:
+    """Process a parsed Slack interactive payload and return a response dict."""
     if payload.get("type") != "block_actions":
-        return JSONResponse({"ok": True, "ignored": payload.get("type")})
+        return {"ok": True, "ignored": payload.get("type")}
 
     actions = payload.get("actions") or []
     if not actions:
-        return JSONResponse({"ok": True, "ignored": "no_actions"})
+        return {"ok": True, "ignored": "no_actions"}
 
     action = actions[0]
     action_id = str(action.get("action_id") or "")
@@ -118,27 +100,68 @@ async def slack_interactivity_endpoint(request: Request) -> JSONResponse:
     elif action_id == "reject_refund":
         decision = "rejected"
     else:
-        return JSONResponse({"ok": True, "ignored_action": action_id})
+        return {"ok": True, "ignored_action": action_id}
 
-    result = await run_in_threadpool(
-        resolve_refund_request,
+    log.info(
+        "Processing Slack refund action=%s request=%s reviewer=@%s",
+        decision,
+        refund_request_id,
+        reviewer,
+    )
+    result = resolve_refund_request(
         refund_request_id=refund_request_id,
         decision=decision,
         reviewer=f"@{reviewer}",
     )
 
-    # Slack expects HTTP 200 to avoid showing a network error banner in the client.
     if result.get("success"):
-        return JSONResponse({"ok": True, "result": result})
+        log.info("Refund %s resolved as %s", refund_request_id, decision)
+        return {"ok": True, "result": result}
 
-    return JSONResponse(
-        {
-            "ok": False,
-            "response_type": "ephemeral",
-            "replace_original": False,
-            "text": f"⚠️ {result.get('error', 'Unable to process refund decision.')}",
-        }
+    log.warning(
+        "Refund %s resolution failed: %s",
+        refund_request_id,
+        result.get("error"),
     )
+    return {
+        "ok": False,
+        "response_type": "ephemeral",
+        "replace_original": False,
+        "text": f"⚠️ {result.get('error', 'Unable to process refund decision.')}",
+    }
+
+
+async def slack_interactivity_endpoint(request: Request) -> JSONResponse:
+    """
+    Receive Slack Block Kit button clicks (Approve / Reject refund),
+    verify X-Slack-Signature, and finalize the refund in MongoDB.
+    """
+    if not SLACK_SIGNING_SECRET:
+        log.error("Received Slack interactivity callback but SLACK_SIGNING_SECRET is unset.")
+        return JSONResponse(
+            {"error": "SLACK_SIGNING_SECRET is not configured on the server."},
+            status_code=500,
+        )
+
+    raw_body = (await request.body()).decode("utf-8", errors="replace")
+    verifier = SignatureVerifier(SLACK_SIGNING_SECRET)
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    if not verifier.is_valid_request(raw_body, headers):
+        log.warning("Rejected Slack interactivity callback due to invalid signature.")
+        return JSONResponse({"error": "Invalid Slack signature."}, status_code=401)
+
+    form = parse_qs(raw_body)
+    payload_raw = (form.get("payload") or [""])[0]
+    if not payload_raw:
+        return JSONResponse({"error": "Missing Slack payload."}, status_code=400)
+
+    try:
+        payload = json.loads(payload_raw)
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "Malformed JSON payload."}, status_code=400)
+
+    response_payload = await run_in_threadpool(_process_slack_interaction_payload, payload)
+    return JSONResponse(response_payload)
 
 
 async def create_refund_request_endpoint(request: Request) -> JSONResponse:
@@ -222,11 +245,36 @@ def create_webhook_app() -> Starlette:
 app = create_webhook_app()
 
 
+def start_slack_socket_mode() -> SocketModeClient | None:
+    """
+    If SLACK_APP_TOKEN (xapp-...) is configured, connect to Slack Socket Mode
+    so interactive Approve/Reject buttons work without ngrok/cloudflared.
+    """
+    if not SLACK_APP_TOKEN or not SLACK_BOT_TOKEN:
+        return None
+
+    client = SocketModeClient(
+        app_token=SLACK_APP_TOKEN,
+        web_client=WebClient(token=SLACK_BOT_TOKEN),
+    )
+
+    def _listener(sm_client: SocketModeClient, req: SocketModeRequest):
+        sm_client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+        if req.type == "interactive" and isinstance(req.payload, dict):
+            _process_slack_interaction_payload(req.payload)
+
+    client.socket_mode_request_listeners.append(_listener)
+    client.connect()
+    log.info("🔌 Slack Socket Mode connected for interactive refund approvals.")
+    return client
+
+
 def start_webhook_server_thread(
     host: str = WEBHOOK_HOST,
     port: int = WEBHOOK_PORT,
 ) -> tuple[uvicorn.Server, threading.Thread]:
     """Start Uvicorn in a daemon thread (used when ENABLE_WEBHOOK_SERVER=true)."""
+    start_slack_socket_mode()
     config = uvicorn.Config(app, host=host, port=port, log_level="info")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True, name="slack-webhook-server")
@@ -235,8 +283,18 @@ def start_webhook_server_thread(
 
 
 def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    socket_client = start_slack_socket_mode()
     log.info("🌐 Starting Slack/eCommerce webhook server on http://%s:%d", WEBHOOK_HOST, WEBHOOK_PORT)
-    uvicorn.run(app, host=WEBHOOK_HOST, port=WEBHOOK_PORT, log_level="info")
+    try:
+        uvicorn.run(app, host=WEBHOOK_HOST, port=WEBHOOK_PORT, log_level="info")
+    finally:
+        if socket_client is not None:
+            socket_client.close()
 
 
 if __name__ == "__main__":
