@@ -1,6 +1,6 @@
 """
 Unit tests for daily eCommerce sales report analytics, Slack formatting,
-23:59 scheduler registration, Slack slash command / button triggers, and n8n HTTP API.
+Slack slash command / button triggers, and n8n HTTP API.
 """
 
 from __future__ import annotations
@@ -18,14 +18,13 @@ from urllib.parse import urlencode
 
 os.environ.setdefault("SLACK_BOT_TOKEN", "xoxb-test-token")
 os.environ.setdefault("SLACK_CHANNEL_IDS", "C12345678")
-os.environ.setdefault("GITHUB_TOKEN", "ghp_test_token")
-os.environ.setdefault("OBSIDIAN_VAULT_PATH", "/tmp/obsidian-test-vault")
+os.environ.setdefault("GITHUB_TOKEN", "ghp_test-token")
 os.environ.setdefault("MONGODB_URI", "mongodb://localhost:27017")
 os.environ.setdefault("SLACK_SIGNING_SECRET", "test-secret")
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from src import scheduler, server, webhook_server  # noqa: E402
+from src import server, webhook_server  # noqa: E402
 from src.tools import mongo_tools, sales_report_tools, slack_tools  # noqa: E402
 
 
@@ -368,13 +367,6 @@ class DailySalesReportTests(unittest.TestCase):
             self.assertEqual(btn_resp.status_code, 200)
             self.assertTrue(btn_resp.json()["ok"])
             self.assertEqual(len(posted), 2)
-
-    def test_scheduler_registers_daily_sales_report_at_23_59(self):
-        sched = scheduler.create_sales_report_scheduler()
-        jobs = {j.id: j for j in sched.get_jobs()}
-        self.assertIn("daily_sales_report", jobs)
-        self.assertIn("23", str(jobs["daily_sales_report"].trigger))
-        self.assertIn("59", str(jobs["daily_sales_report"].trigger))
 
 
 if __name__ == "__main__":

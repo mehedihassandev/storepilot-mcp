@@ -30,19 +30,14 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from src.config import (
-    ENABLE_SALES_REPORT_SCHEDULER,
-    SALES_REPORT_HOUR,
-    SALES_REPORT_MINUTE,
     SLACK_APP_TOKEN,
     SLACK_BOT_TOKEN,
     SLACK_SALES_REPORT_CHANNEL_ID,
     SLACK_SIGNING_SECRET,
-    TIMEZONE,
     WEBHOOK_API_TOKEN,
     WEBHOOK_HOST,
     WEBHOOK_PORT,
 )
-from src.scheduler import create_sales_report_scheduler
 from src.tools.mongo_tools import check_mongo_health
 from src.tools.refund_tools import (
     get_refund_status,
@@ -75,15 +70,10 @@ async def health_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(
         {
             "status": "ok",
-            "server": "ecommerce-nextjs-mcp-webhook",
+            "server": "storepilot-mcp-webhook",
             "slack_signing_configured": bool(SLACK_SIGNING_SECRET),
             "slack_socket_mode_configured": bool(SLACK_APP_TOKEN),
             "slack_sales_report_channel": SLACK_SALES_REPORT_CHANNEL_ID,
-            "sales_report_schedule": (
-                f"{SALES_REPORT_HOUR:02d}:{SALES_REPORT_MINUTE:02d} {TIMEZONE}"
-                if ENABLE_SALES_REPORT_SCHEDULER
-                else "disabled"
-            ),
             "api_token_configured": bool(WEBHOOK_API_TOKEN),
             "mongodb": mongo,
         }
@@ -485,17 +475,11 @@ def main():
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     socket_client = start_slack_socket_mode()
-    sales_scheduler = None
-    if ENABLE_SALES_REPORT_SCHEDULER:
-        sales_scheduler = create_sales_report_scheduler()
-        sales_scheduler.start()
 
     log.info("🌐 Starting Slack/eCommerce webhook server on http://%s:%d", WEBHOOK_HOST, WEBHOOK_PORT)
     try:
         uvicorn.run(app, host=WEBHOOK_HOST, port=WEBHOOK_PORT, log_level="info")
     finally:
-        if sales_scheduler is not None:
-            sales_scheduler.shutdown(wait=False)
         if socket_client is not None:
             socket_client.close()
 

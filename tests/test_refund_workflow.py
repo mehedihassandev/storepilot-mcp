@@ -20,7 +20,6 @@ from urllib.parse import urlencode
 os.environ.setdefault("SLACK_BOT_TOKEN", "xoxb-test-token")
 os.environ.setdefault("SLACK_CHANNEL_IDS", "C12345678")
 os.environ.setdefault("GITHUB_TOKEN", "ghp_test_token")
-os.environ.setdefault("OBSIDIAN_VAULT_PATH", "/tmp/obsidian-test-vault")
 os.environ.setdefault("MONGODB_URI", "mongodb://localhost:27017")
 os.environ.setdefault("SLACK_SIGNING_SECRET", "test-slack-signing-secret")
 
@@ -424,8 +423,8 @@ class WebhookAndServerTests(unittest.TestCase):
 
     def test_mcp_server_registers_all_tools_and_stock_tool_works(self):
         health = server.server_health()
-        self.assertEqual(health["server"], "ecommerce-nextjs-mcp")
-        self.assertEqual(len(health["tools_available"]), 22)
+        self.assertEqual(health["server"], "storepilot-mcp")
+        self.assertEqual(len(health["tools_available"]), 17)
         self.assertIn("request_refund", health["tools_available"])
         self.assertIn("lookup_order", health["tools_available"])
         self.assertIn("get_daily_sales_report", health["tools_available"])

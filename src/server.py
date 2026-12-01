@@ -6,7 +6,6 @@ Run with:  uv run python -m src.server
 Or via stdio (Claude Desktop / Antigravity MCP config).
 """
 
-from datetime import date
 from mcp.server.fastmcp import FastMCP
 
 from src.tools.slack_tools    import (
@@ -20,13 +19,6 @@ from src.tools.github_tools   import (
     get_recent_activity,
     get_all_repos_summary,
 )
-from src.tools.obsidian_tools import (
-    read_report,
-    list_reports,
-    search_vault,
-    vault_stats,
-)
-from src.tools.report_builder import build_and_save_report
 from src.tools.mongo_tools import (
     check_mongo_health,
     check_product_stock as query_product_stock,
@@ -53,11 +45,11 @@ from src.config import (
 
 # ── FastMCP server instance ───────────────────────────────────────────────────
 mcp = FastMCP(
-    "ecommerce-nextjs-mcp",
+    "storepilot-mcp",
     instructions=(
-        "This server reads your Slack messages, GitHub issues & PRs, writes "
-        "daily reports to your Obsidian vault, and connects to your eCommerce "
-        "MongoDB database for order/stock lookup and human-approved refunds. "
+        "This server connects to your eCommerce MongoDB database for order/stock "
+        "lookup, daily sales reports, human-approved refunds, Slack channels, and "
+        "GitHub issues & PRs. "
         "IMPORTANT: Never execute refunds directly; always call request_refund() "
         "which creates a pending request in MongoDB and posts Approve/Reject "
         "buttons to Slack for human confirmation."
@@ -172,82 +164,6 @@ def get_all_github_summary(state: str = "open") -> list:
     Returns a list of repo summaries with issue and PR counts.
     """
     return get_all_repos_summary(state)
-
-
-# ════════════════════════════════════════════════════════════════════════════
-#  OBSIDIAN / REPORT TOOLS
-# ════════════════════════════════════════════════════════════════════════════
-
-@mcp.tool()
-def generate_report_now(period: str = "manual") -> dict:
-    """
-    Generate and save a daily report to Obsidian right now (on demand).
-
-    Args:
-        period: Label for the report — "morning", "evening", or "manual".
-                Default is "manual" so it doesn't overwrite scheduled reports.
-
-    Returns the file path, success status, and stats (message count, issues, PRs).
-    """
-    return build_and_save_report(period)
-
-
-@mcp.tool()
-def get_daily_report(report_date: str = "", period: str = "morning") -> dict:
-    """
-    Read a previously generated daily report from Obsidian.
-
-    Args:
-        report_date: Date in YYYY-MM-DD format. Leave empty for today.
-        period:      "morning", "evening", or "manual". Default: "morning".
-
-    Returns the full Markdown content of the report.
-    """
-    if report_date:
-        try:
-            parsed_date = date.fromisoformat(report_date)
-        except ValueError:
-            return {"error": f"Invalid date format: {report_date!r}. Use YYYY-MM-DD."}
-    else:
-        parsed_date = date.today()
-
-    return read_report(parsed_date, period)
-
-
-@mcp.tool()
-def list_daily_reports(days_back: int = 7) -> list:
-    """
-    List all saved daily reports from the last N days.
-
-    Args:
-        days_back: How many days to look back (default: 7).
-
-    Returns a list of report filenames, dates, periods, and sizes.
-    """
-    return list_reports(days_back)
-
-
-@mcp.tool()
-def search_obsidian_notes(query: str, max_results: int = 10) -> list:
-    """
-    Search all Markdown notes in the Obsidian vault for a keyword or phrase.
-
-    Args:
-        query:       The text to search for (case-insensitive).
-        max_results: Maximum number of matching files to return (default: 10).
-
-    Returns a list of matching files with the lines that matched.
-    """
-    return search_vault(query, max_results)
-
-
-@mcp.tool()
-def get_vault_stats() -> dict:
-    """
-    Get statistics about your Obsidian vault:
-    total note count, total report count, and vault path.
-    """
-    return vault_stats()
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -367,12 +283,12 @@ def send_daily_sales_report(report_date: str = "", channel_id: str = "") -> dict
 @mcp.tool()
 def server_health() -> dict:
     """
-    Check the health of the ecommerce-nextjs-mcp server and its configuration.
+    Check the health of the storepilot-mcp server and its configuration.
     Returns configured Slack channels, GitHub repos, and MongoDB status.
     """
     return {
         "status":                     "ok",
-        "server":                     "ecommerce-nextjs-mcp",
+        "server":                     "storepilot-mcp",
         "slack_channels":             SLACK_CHANNEL_IDS,
         "slack_refund_channel":       SLACK_REFUND_CHANNEL_ID,
         "slack_sales_report_channel": SLACK_SALES_REPORT_CHANNEL_ID,
@@ -387,11 +303,6 @@ def server_health() -> dict:
             "get_github_prs",
             "get_github_activity",
             "get_all_github_summary",
-            "generate_report_now",
-            "get_daily_report",
-            "list_daily_reports",
-            "search_obsidian_notes",
-            "get_vault_stats",
             "mongo_health",
             "lookup_order",
             "check_product_stock",

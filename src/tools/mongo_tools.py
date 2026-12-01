@@ -34,7 +34,7 @@ def _get_client() -> MongoClient:
     global _client
     if not MONGODB_URI:
         raise ValueError(
-            "MONGODB_URI is not configured. Add MONGODB_URI to eCommerce-nextjs-mcp/.env."
+            "MONGODB_URI is not configured. Add MONGODB_URI to storepilot-mcp/.env."
         )
     if _client is None:
         _client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)

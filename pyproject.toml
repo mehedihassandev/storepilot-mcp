@@ -1,14 +1,13 @@
 [project]
-name = "ecommerce-nextjs-mcp"
+name = "storepilot-mcp"
 version = "0.1.0"
-description = "Daily report & eCommerce operations MCP server — Slack, GitHub, MongoDB, Obsidian"
+description = "eCommerce operations MCP server & HTTP bridge — Slack, GitHub, MongoDB"
 requires-python = ">=3.11"
 dependencies = [
     "mcp[cli]>=1.0.0,<2",
     "slack-sdk>=3.27.0",
     "PyGithub>=2.3.0",
     "pymongo>=4.10.0",
-    "apscheduler>=3.10.0,<4.0.0",
     "python-dotenv>=1.0.0",
     "pydantic>=2.0.0",
     "httpx>=0.27.0",
@@ -16,9 +15,8 @@ dependencies = [
 ]
 
 [project.scripts]
-ecommerce-nextjs-mcp-server  = "src.server:main"
-ecommerce-nextjs-mcp-run     = "src.main:main"
-ecommerce-nextjs-mcp-webhook = "src.webhook_server:main"
+storepilot-mcp-server  = "src.server:main"
+storepilot-mcp-webhook = "src.webhook_server:main"
 
 [build-system]
 requires = ["hatchling"]
