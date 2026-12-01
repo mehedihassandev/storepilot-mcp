@@ -7,6 +7,7 @@ Or via stdio (Claude Desktop / Antigravity MCP config).
 """
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 from src.tools.slack_tools    import (
     get_channel_messages,
@@ -36,6 +37,8 @@ from src.tools.sales_report_tools import (
 )
 from src.config import (
     GITHUB_REPOS,
+    MCP_HTTP_PORT,
+    MCP_TRANSPORT,
     MONGODB_DB_NAME,
     MONGODB_URI,
     SLACK_CHANNEL_IDS,
@@ -46,6 +49,12 @@ from src.config import (
 # ── FastMCP server instance ───────────────────────────────────────────────────
 mcp = FastMCP(
     "storepilot-mcp",
+    stateless_http=True,
+    json_response=True,
+    streamable_http_path="/mcp",
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=False,
+    ),
     instructions=(
         "This server connects to your eCommerce MongoDB database for order/stock "
         "lookup, daily sales reports, human-approved refunds, Slack channels, and "
@@ -319,7 +328,12 @@ def server_health() -> dict:
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 def main():
-    mcp.run(transport="stdio")
+    if MCP_TRANSPORT == "streamable-http":
+        mcp.settings.host = "0.0.0.0"
+        mcp.settings.port = MCP_HTTP_PORT
+        mcp.run(transport="streamable-http")
+    else:
+        mcp.run(transport="stdio")
 
 
 if __name__ == "__main__":

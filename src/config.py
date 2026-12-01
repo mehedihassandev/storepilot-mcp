@@ -30,12 +30,12 @@ def _csv(key: str, default: str = "") -> list[str]:
 
 
 # ── Slack ────────────────────────────────────────────────────────────────────
-SLACK_BOT_TOKEN: str    = _require("SLACK_BOT_TOKEN")
+SLACK_BOT_TOKEN: str    = os.getenv("SLACK_BOT_TOKEN", "").strip()
 SLACK_CHANNEL_IDS: list = _csv("SLACK_CHANNEL_IDS")
 SLACK_LOOKBACK_HOURS: int = int(os.getenv("SLACK_LOOKBACK_HOURS", "12"))
 
 # ── GitHub ───────────────────────────────────────────────────────────────────
-GITHUB_TOKEN: str    = _require("GITHUB_TOKEN")
+GITHUB_TOKEN: str    = os.getenv("GITHUB_TOKEN", "").strip()
 GITHUB_REPOS: list   = _csv("GITHUB_REPOS")
 
 # ── Timezone (used for daily sales report date windows) ─────────────────────
@@ -62,6 +62,15 @@ SLACK_REFUND_CHANNEL_ID: str = (
 SLACK_SALES_REPORT_CHANNEL_ID: str = os.getenv("SLACK_SALES_REPORT_CHANNEL_ID", "").strip()
 SLACK_SIGNING_SECRET: str   = os.getenv("SLACK_SIGNING_SECRET", "").strip()
 SLACK_APP_TOKEN: str        = os.getenv("SLACK_APP_TOKEN", "").strip()
-WEBHOOK_API_TOKEN: str      = os.getenv("WEBHOOK_API_TOKEN", "").strip()
-WEBHOOK_HOST: str           = os.getenv("WEBHOOK_HOST", "127.0.0.1").strip() or "127.0.0.1"
-WEBHOOK_PORT: int           = int(os.getenv("WEBHOOK_PORT", "8081"))
+WEBHOOK_API_TOKEN: str      = (
+    os.getenv("WEBHOOK_API_TOKEN", "").strip()
+    or os.getenv("MCP_API_TOKEN", "").strip()
+)
+WEBHOOK_HOST: str           = (
+    os.getenv(
+        "WEBHOOK_HOST",
+        "0.0.0.0" if (os.getenv("PORT") or os.getenv("SPACE_ID")) else "127.0.0.1",
+    ).strip()
+    or "127.0.0.1"
+)
+WEBHOOK_PORT: int           = int(os.getenv("PORT") or os.getenv("WEBHOOK_PORT") or "8081")

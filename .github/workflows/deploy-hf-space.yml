@@ -1,0 +1,58 @@
+name: Deploy to Hugging Face Space (Manual)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy-huggingface-space:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install huggingface_hub
+        run: pip install --no-cache-dir huggingface_hub
+
+      - name: Sync repository to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE_ID: ${{ secrets.HF_SPACE_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          token = os.environ.get("HF_TOKEN", "").strip()
+          space_id = os.environ.get("HF_SPACE_ID", "").strip()
+          if not token or not space_id:
+              raise SystemExit("Missing HF_TOKEN or HF_SPACE_ID GitHub repository secret.")
+
+          api = HfApi(token=token)
+          api.upload_folder(
+              folder_path=".",
+              repo_id=space_id,
+              repo_type="space",
+              commit_message="Deploy storepilot-mcp from GitHub main",
+              delete_patterns=["*"],
+              ignore_patterns=[
+                  ".git",
+                  ".git/**",
+                  ".github",
+                  ".github/**",
+                  ".env",
+                  ".env.local",
+                  ".venv",
+                  ".venv/**",
+                  "__pycache__",
+                  "**/__pycache__/**",
+                  "*.pyc",
+                  ".DS_Store",
+              ],
+          )
+          print(f"Synced to Hugging Face Space: https://huggingface.co/spaces/{space_id}")
+          PY

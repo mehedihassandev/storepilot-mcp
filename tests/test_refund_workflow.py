@@ -457,6 +457,52 @@ class WebhookAndServerTests(unittest.TestCase):
         parsed = mongo_tools.extract_order_created_at({"placedAt": placed})
         self.assertEqual(parsed, placed)
 
+    def test_http_mcp_endpoint_requires_bearer_and_lists_tools(self):
+        with patch.object(webhook_server, "WEBHOOK_API_TOKEN", "mcp-secret"):
+            with TestClient(webhook_server.create_webhook_app()) as mcp_client:
+                root_resp = mcp_client.get("/")
+                self.assertEqual(root_resp.status_code, 200)
+                self.assertEqual(root_resp.json()["mcp_endpoint"], "/mcp")
+
+                unauth_resp = mcp_client.post(
+                    "/mcp",
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                    headers={"Accept": "application/json, text/event-stream"},
+                )
+                self.assertEqual(unauth_resp.status_code, 401)
+
+                headers = {
+                    "Authorization": "Bearer mcp-secret",
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                }
+                init_resp = mcp_client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test-client", "version": "1.0.0"},
+                        },
+                    },
+                )
+                self.assertEqual(init_resp.status_code, 200)
+
+                tools_resp = mcp_client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                )
+                self.assertEqual(tools_resp.status_code, 200)
+                tool_names = [t["name"] for t in tools_resp.json()["result"]["tools"]]
+                self.assertEqual(len(tool_names), 17)
+                self.assertIn("request_refund", tool_names)
+                self.assertIn("get_daily_sales_report", tool_names)
+
 
 if __name__ == "__main__":
     unittest.main()

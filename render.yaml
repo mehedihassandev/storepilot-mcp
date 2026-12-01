@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: storepilot-mcp
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: nextjs-ecom
+      - key: MONGODB_ORDERS_COLLECTION
+        value: orders
+      - key: MONGODB_PRODUCTS_COLLECTION
+        value: products
+      - key: MONGODB_CATEGORIES_COLLECTION
+        value: categories
+      - key: MONGODB_REFUNDS_COLLECTION
+        value: refund_requests
+      - key: REFUND_WINDOW_DAYS
+        value: "30"
+      - key: SLACK_BOT_TOKEN
+        sync: false
+      - key: SLACK_CHANNEL_IDS
+        sync: false
+      - key: SLACK_REFUND_CHANNEL_ID
+        sync: false
+      - key: SLACK_SALES_REPORT_CHANNEL_ID
+        sync: false
+      - key: SLACK_SIGNING_SECRET
+        sync: false
+      - key: WEBHOOK_API_TOKEN
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPOS
+        sync: false
+      - key: TIMEZONE
+        value: Asia/Dhaka

@@ -71,10 +71,27 @@ cp .env.example .env
 uv run python -m src.server
 ```
 
-### 5 — Run the Slack & HTTP Bridge Server
+### 5 — Run the Slack & HTTP Bridge Server (includes `/mcp` over HTTP)
 ```bash
 uv run python -m src.webhook_server
 ```
+
+---
+
+## ☁️ Free HTTPS Deployment (Vercel & Render)
+
+Both platforms deploy automatically on every push to GitHub `main` (no credit card required):
+
+### Option A — Vercel (Recommended: No 15-min Sleep)
+- Uses [api/index.py](api/index.py), [vercel.json](vercel.json), and [requirements.txt](requirements.txt).
+- Import your GitHub repo on **https://vercel.com/new**, add the env vars from `.env.example`, and deploy.
+
+### Option B — Render (Docker Web Service)
+- Uses [Dockerfile](Dockerfile) and [render.yaml](render.yaml).
+- Connect your GitHub repo on **https://dashboard.render.com** (Web Service → Docker → Free plan), add env vars, and deploy.
+- Tip: Render's free tier sleeps after 15 min idle; ping `/health` every 10–14 min via UptimeRobot if you want Slack buttons to stay instant.
+
+Connect HTTPS clients to `https://<your-deployed-domain>/mcp` with `Authorization: Bearer <WEBHOOK_API_TOKEN>`.
 
 ---
 

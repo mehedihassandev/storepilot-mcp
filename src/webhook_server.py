@@ -14,7 +14,10 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import os
 import threading
+from contextlib import asynccontextmanager
+from typing import Any
 from urllib.parse import parse_qs
 
 import uvicorn
@@ -28,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from src.config import (
     SLACK_APP_TOKEN,
@@ -38,6 +42,7 @@ from src.config import (
     WEBHOOK_HOST,
     WEBHOOK_PORT,
 )
+from src.server import mcp
 from src.tools.mongo_tools import check_mongo_health
 from src.tools.refund_tools import (
     get_refund_status,
@@ -65,12 +70,24 @@ def _verify_bearer_token(request: Request) -> bool:
     return client_host in ("127.0.0.1", "::1", "localhost", "testclient")
 
 
+async def root_endpoint(request: Request) -> JSONResponse:
+    return JSONResponse(
+        {
+            "status": "ok",
+            "service": "storepilot-mcp",
+            "mcp_endpoint": "/mcp",
+            "health_endpoint": "/health",
+        }
+    )
+
+
 async def health_endpoint(request: Request) -> JSONResponse:
     mongo = await run_in_threadpool(check_mongo_health)
     return JSONResponse(
         {
             "status": "ok",
             "server": "storepilot-mcp-webhook",
+            "mcp_endpoint": "/mcp",
             "slack_signing_configured": bool(SLACK_SIGNING_SECRET),
             "slack_socket_mode_configured": bool(SLACK_APP_TOKEN),
             "slack_sales_report_channel": SLACK_SALES_REPORT_CHANNEL_ID,
@@ -101,7 +118,11 @@ def _trigger_sales_report_in_background(
         else:
             log.error("📊 Manual sales report failed: %s", res.get("error"))
 
-    threading.Thread(target=_worker, daemon=True, name="manual-sales-report").start()
+    if os.getenv("VERCEL"):
+        # Serverless runtimes freeze background threads after the HTTP response returns.
+        _worker()
+    else:
+        threading.Thread(target=_worker, daemon=True, name="manual-sales-report").start()
 
 
 def _verify_slack_http_request(raw_body: str, request: Request) -> JSONResponse | None:
@@ -256,7 +277,8 @@ async def slack_commands_endpoint(request: Request) -> JSONResponse:
         return auth_err
 
     form = parse_qs(raw_body)
-    return JSONResponse(_process_slack_slash_command(form))
+    payload = await run_in_threadpool(_process_slack_slash_command, form)
+    return JSONResponse(payload)
 
 
 def _process_slack_event_payload(payload: dict) -> dict:
@@ -293,7 +315,8 @@ async def slack_events_endpoint(request: Request) -> JSONResponse:
     if auth_err is not None:
         return auth_err
 
-    return JSONResponse(_process_slack_event_payload(payload))
+    result = await run_in_threadpool(_process_slack_event_payload, payload)
+    return JSONResponse(result)
 
 
 async def create_refund_request_endpoint(request: Request) -> JSONResponse:
@@ -397,12 +420,58 @@ async def post_daily_sales_report_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(result, status_code=status_code)
 
 
+class _AuthenticatedMcpASGI:
+    """ASGI wrapper requiring Bearer token (or loopback) before forwarding to FastMCP."""
+
+    def __init__(self, mcp_http_app: ASGIApp) -> None:
+        self.mcp_http_app = mcp_http_app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        request = Request(scope, receive=receive)
+        if not _verify_bearer_token(request):
+            response = JSONResponse({"error": "Unauthorized"}, status_code=401)
+            await response(scope, receive, send)
+            return
+
+        forward_scope = dict(scope)
+        forward_scope["path"] = "/mcp"
+        forward_scope["raw_path"] = b"/mcp"
+
+        # Serverless platforms (like Vercel) may invoke ASGI without running lifespan.
+        if getattr(mcp.session_manager, "_task_group", None) is None:
+            if getattr(mcp.session_manager, "_has_started", False):
+                mcp._session_manager = None
+                self.mcp_http_app = mcp.streamable_http_app()
+            async with mcp.session_manager.run():
+                await self.mcp_http_app(forward_scope, receive, send)
+            return
+
+        await self.mcp_http_app(forward_scope, receive, send)
+
+
 def create_webhook_app() -> Starlette:
-    """Build the Starlette ASGI app for Slack interactivity, commands, and HTTP bridge routes."""
+    """Build the Starlette ASGI app for MCP Streamable HTTP, Slack callbacks, and HTTP bridge routes."""
+    if getattr(mcp, "_session_manager", None) is not None and getattr(
+        mcp._session_manager, "_has_started", False
+    ):
+        mcp._session_manager = None
+
+    mcp_http_app = mcp.streamable_http_app()
+    authenticated_mcp = _AuthenticatedMcpASGI(mcp_http_app)
+
+    @asynccontextmanager
+    async def _lifespan(_app: Starlette):
+        async with mcp.session_manager.run():
+            yield
+
     return Starlette(
         debug=False,
+        lifespan=_lifespan,
         routes=[
+            Route("/", root_endpoint, methods=["GET"]),
             Route("/health", health_endpoint, methods=["GET"]),
+            Route("/mcp", authenticated_mcp, methods=["GET", "POST", "DELETE"]),
+            Route("/mcp/", authenticated_mcp, methods=["GET", "POST", "DELETE"]),
             Route("/slack/interactivity", slack_interactivity_endpoint, methods=["POST"]),
             Route("/slack/commands", slack_commands_endpoint, methods=["POST"]),
             Route("/slack/events", slack_events_endpoint, methods=["POST"]),
@@ -450,7 +519,15 @@ def start_slack_socket_mode() -> SocketModeClient | None:
             _process_slack_event_payload(req.payload)
 
     client.socket_mode_request_listeners.append(_listener)
-    client.connect()
+    try:
+        client.connect()
+    except Exception as exc:
+        log.error(
+            "❌ Slack Socket Mode failed to connect (%s). "
+            "Continuing with HTTP server only.",
+            exc,
+        )
+        return None
     log.info("🔌 Slack Socket Mode connected for refund approvals & sales reports.")
     return client
 
