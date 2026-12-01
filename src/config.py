@@ -56,16 +56,21 @@ MCP_HTTP_PORT: int  = int(os.getenv("MCP_HTTP_PORT", "8080"))
 # ── MongoDB (eCommerce-nextjs) ───────────────────────────────────────────────
 MONGODB_URI: str                 = os.getenv("MONGODB_URI", "").strip()
 MONGODB_DB_NAME: str             = os.getenv("MONGODB_DB_NAME", "nextjs-ecom").strip() or "nextjs-ecom"
-MONGODB_ORDERS_COLLECTION: str   = os.getenv("MONGODB_ORDERS_COLLECTION", "orders").strip() or "orders"
-MONGODB_PRODUCTS_COLLECTION: str = os.getenv("MONGODB_PRODUCTS_COLLECTION", "products").strip() or "products"
-MONGODB_REFUNDS_COLLECTION: str  = os.getenv("MONGODB_REFUNDS_COLLECTION", "refund_requests").strip() or "refund_requests"
-REFUND_WINDOW_DAYS: int          = int(os.getenv("REFUND_WINDOW_DAYS", "30"))
+MONGODB_ORDERS_COLLECTION: str     = os.getenv("MONGODB_ORDERS_COLLECTION", "orders").strip() or "orders"
+MONGODB_PRODUCTS_COLLECTION: str   = os.getenv("MONGODB_PRODUCTS_COLLECTION", "products").strip() or "products"
+MONGODB_CATEGORIES_COLLECTION: str = os.getenv("MONGODB_CATEGORIES_COLLECTION", "categories").strip() or "categories"
+MONGODB_REFUNDS_COLLECTION: str    = os.getenv("MONGODB_REFUNDS_COLLECTION", "refund_requests").strip() or "refund_requests"
+REFUND_WINDOW_DAYS: int            = int(os.getenv("REFUND_WINDOW_DAYS", "30"))
 
-# ── Slack Refund Approvals & Webhook ─────────────────────────────────────────
+# ── Slack Refund Approvals, Sales Reports & Webhook ──────────────────────────
 SLACK_REFUND_CHANNEL_ID: str = (
     os.getenv("SLACK_REFUND_CHANNEL_ID", "").strip()
     or (SLACK_CHANNEL_IDS[0] if SLACK_CHANNEL_IDS else "")
 )
+SLACK_SALES_REPORT_CHANNEL_ID: str = os.getenv("SLACK_SALES_REPORT_CHANNEL_ID", "").strip()
+SALES_REPORT_HOUR: int             = int(os.getenv("SALES_REPORT_HOUR", "23"))
+SALES_REPORT_MINUTE: int           = int(os.getenv("SALES_REPORT_MINUTE", "59"))
+ENABLE_SALES_REPORT_SCHEDULER: bool = os.getenv("ENABLE_SALES_REPORT_SCHEDULER", "true").strip().lower() in {"1", "true", "yes"}
 SLACK_SIGNING_SECRET: str   = os.getenv("SLACK_SIGNING_SECRET", "").strip()
 SLACK_APP_TOKEN: str        = os.getenv("SLACK_APP_TOKEN", "").strip()
 WEBHOOK_API_TOKEN: str      = os.getenv("WEBHOOK_API_TOKEN", "").strip()

@@ -141,7 +141,7 @@ Add to your MCP config (`~/.config/antigravity/mcp.json` or Claude Desktop setti
 
 ---
 
-## 🛠️ Available Tools (20 total)
+## 🛠️ Available Tools (22 total)
 
 | Tool | What it does |
 |------|-------------|
@@ -165,6 +165,8 @@ Add to your MCP config (`~/.config/antigravity/mcp.json` or Claude Desktop setti
 | `request_refund` | Create pending refund in MongoDB + send Slack approval card |
 | `get_refund_status` | Check approval status of a refund request |
 | `list_refund_requests` | List pending/approved/rejected refund requests |
+| `get_daily_sales_report` | Generate daily sales, top product/category, and refund analytics JSON |
+| `send_daily_sales_report` | Generate and post the daily sales report card to Slack |
 
 ---
 

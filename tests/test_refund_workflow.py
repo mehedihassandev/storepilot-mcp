@@ -425,9 +425,11 @@ class WebhookAndServerTests(unittest.TestCase):
     def test_mcp_server_registers_all_tools_and_stock_tool_works(self):
         health = server.server_health()
         self.assertEqual(health["server"], "ecommerce-nextjs-mcp")
-        self.assertEqual(len(health["tools_available"]), 20)
+        self.assertEqual(len(health["tools_available"]), 22)
         self.assertIn("request_refund", health["tools_available"])
         self.assertIn("lookup_order", health["tools_available"])
+        self.assertIn("get_daily_sales_report", health["tools_available"])
+        self.assertIn("send_daily_sales_report", health["tools_available"])
 
         with patch.object(mongo_tools, "get_db", return_value=self.fake_db):
             stock_res = server.check_product_stock(low_stock_threshold=5)

@@ -13,6 +13,7 @@ from src.config import (
     SLACK_CHANNEL_IDS,
     SLACK_LOOKBACK_HOURS,
     SLACK_REFUND_CHANNEL_ID,
+    SLACK_SALES_REPORT_CHANNEL_ID,
 )
 
 
@@ -332,3 +333,242 @@ def update_refund_slack_message(
         return {"ok": True, "error": None}
     except SlackApiError as e:
         return {"ok": False, "error": str(e.response["error"])}
+
+
+def _truncate_mrkdwn(text: str, limit: int = 2850) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 25].rstrip() + "\n_... (truncated)_"
+
+
+def post_daily_sales_report(
+    report: dict,
+    channel_id: str = "",
+    triggered_by: str = "scheduler",
+) -> dict:
+    """
+    Post a formatted standard Daily Sales & Refund Report to Slack with a
+    manual 'Generate Latest Report' button.
+    """
+    target_channel = (channel_id or SLACK_SALES_REPORT_CHANNEL_ID).strip()
+    if not target_channel:
+        return {
+            "ok": False,
+            "channel": "",
+            "ts": "",
+            "error": (
+                "No Slack sales report channel configured "
+                "(set SLACK_SALES_REPORT_CHANNEL_ID in .env)."
+            ),
+        }
+
+    report_date = str(report.get("date") or "")
+    tz_name = str(report.get("timezone") or "UTC")
+    currency = str(report.get("currency") or "USD")
+    orders = report.get("orders") or {}
+    financials = report.get("financials") or {}
+    refunds = report.get("refunds") or {}
+    top_product = report.get("top_product")
+    top_category = report.get("top_category")
+    products_sold = report.get("products_sold") or []
+    categories_sold = report.get("categories_sold") or []
+    payment_methods = report.get("payment_methods") or {}
+    status_breakdown = orders.get("status_breakdown") or {}
+
+    gross_sales = float(financials.get("gross_sales", 0.0))
+    refunded_amt = float(financials.get("total_refunded_amount", 0.0))
+    net_revenue = float(financials.get("net_revenue", 0.0))
+    aov = float(financials.get("average_order_value", 0.0))
+    units_sold = int(financials.get("total_units_sold", 0))
+
+    top_product_text = (
+        f"*{top_product['name']}* ({top_product['units_sold']} units · "
+        f"{top_product['revenue']:.2f} {currency})"
+        if top_product
+        else "No sales today"
+    )
+    top_category_text = (
+        f"*{top_category['category']}* ({top_category['units_sold']} units · "
+        f"{top_category['revenue']:.2f} {currency})"
+        if top_category
+        else "No sales today"
+    )
+
+    if categories_sold:
+        cat_lines = [
+            f"• *{c['category']}*: {c['units_sold']} units · {c['revenue']:.2f} {currency}"
+            for c in categories_sold[:10]
+        ]
+        categories_text = _truncate_mrkdwn("\n".join(cat_lines))
+    else:
+        categories_text = "_No category sales recorded._"
+
+    if products_sold:
+        prod_lines = [
+            f"{idx}. *{p['name']}* ({', '.join(p.get('categories') or ['Uncategorized'])}) — "
+            f"{p['units_sold']} sold · {p['revenue']:.2f} {currency}"
+            for idx, p in enumerate(products_sold[:15], start=1)
+        ]
+        if len(products_sold) > 15:
+            prod_lines.append(f"_+ {len(products_sold) - 15} more products_")
+        products_text = _truncate_mrkdwn("\n".join(prod_lines))
+    else:
+        products_text = "_No products sold on this date._"
+
+    status_summary = (
+        ", ".join(f"{k}: {v}" for k, v in sorted(status_breakdown.items()))
+        if status_breakdown
+        else "none"
+    )
+    payment_summary = (
+        " · ".join(
+            f"{pm}: {info['orders']} ({info['amount']:.2f} {currency})"
+            for pm, info in payment_methods.items()
+        )
+        if payment_methods
+        else "none"
+    )
+
+    blocks = [
+        {
+            "type": "header",
+            "text": {
+                "type": "plain_text",
+                "text": f"📊 Daily Sales Report — {report_date}",
+                "emoji": True,
+            },
+        },
+        {
+            "type": "section",
+            "fields": [
+                {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"*Orders:*\n{orders.get('active_orders', 0)} active "
+                        f"({orders.get('cancelled_orders', 0)} cancelled)"
+                    ),
+                },
+                {"type": "mrkdwn", "text": f"*Units Sold:*\n{units_sold}"},
+                {"type": "mrkdwn", "text": f"*Gross Sales:*\n{gross_sales:.2f} {currency}"},
+                {"type": "mrkdwn", "text": f"*Total Refunded:*\n-{refunded_amt:.2f} {currency}"},
+                {"type": "mrkdwn", "text": f"*Net Revenue:*\n*{net_revenue:.2f} {currency}*"},
+                {"type": "mrkdwn", "text": f"*Avg Order Value:*\n{aov:.2f} {currency}"},
+            ],
+        },
+        {
+            "type": "section",
+            "fields": [
+                {"type": "mrkdwn", "text": f"*🏆 Most Sold Product:*\n{top_product_text}"},
+                {"type": "mrkdwn", "text": f"*🏷️ Top Category:*\n{top_category_text}"},
+            ],
+        },
+        {"type": "divider"},
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": f"*📂 Sales by Category*\n{categories_text}",
+            },
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": f"*📦 Products Sold Breakdown ({len(products_sold)} SKUs)*\n{products_text}",
+            },
+        },
+        {"type": "divider"},
+        {
+            "type": "section",
+            "fields": [
+                {
+                    "type": "mrkdwn",
+                    "text": f"*🔄 Refund Requests Today:*\n{refunds.get('requests_created_today', 0)} created",
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"*✅ Approved Today:*\n{refunds.get('approved_today', 0)} "
+                        f"({float(refunds.get('approved_amount_today', 0.0)):.2f} {currency})"
+                    ),
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": f"*❌ Rejected Today:*\n{refunds.get('rejected_today', 0)}",
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"*⏳ Pending Queue:*\n{refunds.get('pending_created_today', 0)} today · "
+                        f"{refunds.get('total_open_pending', 0)} total open"
+                    ),
+                },
+            ],
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    f"*🧾 Financial Breakdown:* Items `{float(financials.get('items_subtotal', 0.0)):.2f}` · "
+                    f"Shipping `{float(financials.get('shipping_collected', 0.0)):.2f}` · "
+                    f"Tax `{float(financials.get('tax_collected', 0.0)):.2f}` · "
+                    f"Discounts `-{float(financials.get('discounts_given', 0.0)):.2f}`\n"
+                    f"*📋 Statuses:* {status_summary}\n"
+                    f"*💳 Payments:* {payment_summary}"
+                ),
+            },
+        },
+        {
+            "type": "actions",
+            "block_id": "sales_report_actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": "🔄 Generate Latest Report",
+                        "emoji": True,
+                    },
+                    "action_id": "generate_sales_report",
+                    "value": report_date,
+                }
+            ],
+        },
+        {
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": f"Timezone: `{tz_name}` · Triggered by: `{triggered_by}`",
+                }
+            ],
+        },
+    ]
+
+    fallback = (
+        f"Daily Sales Report ({report_date}): "
+        f"{orders.get('active_orders', 0)} orders, "
+        f"Net Revenue {net_revenue:.2f} {currency}, "
+        f"Approved Refunds {refunds.get('approved_today', 0)}"
+    )
+
+    try:
+        resp = _client.chat_postMessage(
+            channel=target_channel,
+            text=fallback,
+            blocks=blocks,
+        )
+        return {
+            "ok": True,
+            "channel": resp.get("channel", target_channel),
+            "ts": resp.get("ts", ""),
+            "error": None,
+        }
+    except SlackApiError as e:
+        return {
+            "ok": False,
+            "channel": target_channel,
+            "ts": "",
+            "error": str(e.response["error"]),
+        }

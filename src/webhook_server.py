@@ -30,18 +30,28 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from src.config import (
+    ENABLE_SALES_REPORT_SCHEDULER,
+    SALES_REPORT_HOUR,
+    SALES_REPORT_MINUTE,
     SLACK_APP_TOKEN,
     SLACK_BOT_TOKEN,
+    SLACK_SALES_REPORT_CHANNEL_ID,
     SLACK_SIGNING_SECRET,
+    TIMEZONE,
     WEBHOOK_API_TOKEN,
     WEBHOOK_HOST,
     WEBHOOK_PORT,
 )
+from src.scheduler import create_sales_report_scheduler
 from src.tools.mongo_tools import check_mongo_health
 from src.tools.refund_tools import (
     get_refund_status,
     request_refund,
     resolve_refund_request,
+)
+from src.tools.sales_report_tools import (
+    generate_daily_sales_report,
+    send_daily_sales_report_to_slack,
 )
 
 log = logging.getLogger("webhook_server")
@@ -68,10 +78,55 @@ async def health_endpoint(request: Request) -> JSONResponse:
             "server": "ecommerce-nextjs-mcp-webhook",
             "slack_signing_configured": bool(SLACK_SIGNING_SECRET),
             "slack_socket_mode_configured": bool(SLACK_APP_TOKEN),
+            "slack_sales_report_channel": SLACK_SALES_REPORT_CHANNEL_ID,
+            "sales_report_schedule": (
+                f"{SALES_REPORT_HOUR:02d}:{SALES_REPORT_MINUTE:02d} {TIMEZONE}"
+                if ENABLE_SALES_REPORT_SCHEDULER
+                else "disabled"
+            ),
             "api_token_configured": bool(WEBHOOK_API_TOKEN),
             "mongodb": mongo,
         }
     )
+
+
+def _trigger_sales_report_in_background(
+    report_date: str = "",
+    channel_id: str = "",
+    triggered_by: str = "slack",
+) -> None:
+    def _worker():
+        res = send_daily_sales_report_to_slack(
+            report_date=report_date,
+            channel_id=channel_id,
+            triggered_by=triggered_by,
+        )
+        if res.get("success"):
+            log.info(
+                "📊 Manual sales report posted (date=%s, channel=%s, by=%s)",
+                res.get("report", {}).get("date"),
+                res.get("slack", {}).get("channel"),
+                triggered_by,
+            )
+        else:
+            log.error("📊 Manual sales report failed: %s", res.get("error"))
+
+    threading.Thread(target=_worker, daemon=True, name="manual-sales-report").start()
+
+
+def _verify_slack_http_request(raw_body: str, request: Request) -> JSONResponse | None:
+    if not SLACK_SIGNING_SECRET:
+        log.error("Received Slack callback but SLACK_SIGNING_SECRET is unset.")
+        return JSONResponse(
+            {"error": "SLACK_SIGNING_SECRET is not configured on the server."},
+            status_code=500,
+        )
+    verifier = SignatureVerifier(SLACK_SIGNING_SECRET)
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    if not verifier.is_valid_request(raw_body, headers):
+        log.warning("Rejected Slack callback due to invalid signature.")
+        return JSONResponse({"error": "Invalid Slack signature."}, status_code=401)
+    return None
 
 
 def _process_slack_interaction_payload(payload: dict) -> dict:
@@ -85,7 +140,7 @@ def _process_slack_interaction_payload(payload: dict) -> dict:
 
     action = actions[0]
     action_id = str(action.get("action_id") or "")
-    refund_request_id = str(action.get("value") or "").strip()
+    action_value = str(action.get("value") or "").strip()
 
     user_info = payload.get("user") or {}
     reviewer = (
@@ -95,6 +150,24 @@ def _process_slack_interaction_payload(payload: dict) -> dict:
         or "slack-user"
     )
 
+    if action_id == "generate_sales_report":
+        channel_id = str((payload.get("channel") or {}).get("id") or "").strip()
+        target_channel = SLACK_SALES_REPORT_CHANNEL_ID or channel_id
+        result = send_daily_sales_report_to_slack(
+            report_date=action_value,
+            channel_id=target_channel,
+            triggered_by=f"@{reviewer} (Slack button)",
+        )
+        if result.get("success"):
+            return {"ok": True, "result": result}
+        return {
+            "ok": False,
+            "response_type": "ephemeral",
+            "replace_original": False,
+            "text": f"⚠️ {result.get('error', 'Failed to generate sales report.')}",
+        }
+
+    refund_request_id = action_value
     if action_id == "approve_refund":
         decision = "approved"
     elif action_id == "reject_refund":
@@ -133,22 +206,13 @@ def _process_slack_interaction_payload(payload: dict) -> dict:
 
 async def slack_interactivity_endpoint(request: Request) -> JSONResponse:
     """
-    Receive Slack Block Kit button clicks (Approve / Reject refund),
-    verify X-Slack-Signature, and finalize the refund in MongoDB.
+    Receive Slack Block Kit button clicks (Approve / Reject refund or Generate Sales Report),
+    verify X-Slack-Signature, and execute the action.
     """
-    if not SLACK_SIGNING_SECRET:
-        log.error("Received Slack interactivity callback but SLACK_SIGNING_SECRET is unset.")
-        return JSONResponse(
-            {"error": "SLACK_SIGNING_SECRET is not configured on the server."},
-            status_code=500,
-        )
-
     raw_body = (await request.body()).decode("utf-8", errors="replace")
-    verifier = SignatureVerifier(SLACK_SIGNING_SECRET)
-    headers = {k.lower(): v for k, v in request.headers.items()}
-    if not verifier.is_valid_request(raw_body, headers):
-        log.warning("Rejected Slack interactivity callback due to invalid signature.")
-        return JSONResponse({"error": "Invalid Slack signature."}, status_code=401)
+    auth_err = _verify_slack_http_request(raw_body, request)
+    if auth_err is not None:
+        return auth_err
 
     form = parse_qs(raw_body)
     payload_raw = (form.get("payload") or [""])[0]
@@ -162,6 +226,84 @@ async def slack_interactivity_endpoint(request: Request) -> JSONResponse:
 
     response_payload = await run_in_threadpool(_process_slack_interaction_payload, payload)
     return JSONResponse(response_payload)
+
+
+def _process_slack_slash_command(form_data: dict[str, list[str]] | dict[str, Any]) -> dict:
+    def _field(name: str) -> str:
+        val = form_data.get(name)
+        if isinstance(val, list):
+            return str(val[0] or "").strip() if val else ""
+        return str(val or "").strip()
+
+    report_date = _field("text")
+    channel_id = SLACK_SALES_REPORT_CHANNEL_ID or _field("channel_id")
+    user_name = _field("user_name") or _field("user_id") or "slack-user"
+    command_name = _field("command") or "/sales-report"
+
+    if not channel_id:
+        return {
+            "response_type": "ephemeral",
+            "text": "⚠️ No Slack channel configured. Set `SLACK_SALES_REPORT_CHANNEL_ID` in `.env`.",
+        }
+
+    _trigger_sales_report_in_background(
+        report_date=report_date,
+        channel_id=channel_id,
+        triggered_by=f"@{user_name} ({command_name})",
+    )
+    label = report_date or "today"
+    return {
+        "response_type": "ephemeral",
+        "text": f"⏳ Generating daily sales report for `{label}` and posting to <#{channel_id}>…",
+    }
+
+
+async def slack_commands_endpoint(request: Request) -> JSONResponse:
+    """Handle Slack slash commands (e.g., `/sales-report` or `/sales-report yesterday`)."""
+    raw_body = (await request.body()).decode("utf-8", errors="replace")
+    auth_err = _verify_slack_http_request(raw_body, request)
+    if auth_err is not None:
+        return auth_err
+
+    form = parse_qs(raw_body)
+    return JSONResponse(_process_slack_slash_command(form))
+
+
+def _process_slack_event_payload(payload: dict) -> dict:
+    if payload.get("type") == "url_verification":
+        return {"challenge": payload.get("challenge", "")}
+
+    if payload.get("type") != "event_callback":
+        return {"ok": True}
+
+    event = payload.get("event") or {}
+    if event.get("type") == "app_mention":
+        text = str(event.get("text") or "").lower()
+        if "sales" in text or "report" in text:
+            report_date = "yesterday" if "yesterday" in text else ""
+            channel_id = SLACK_SALES_REPORT_CHANNEL_ID or str(event.get("channel") or "")
+            user_id = str(event.get("user") or "slack-user")
+            _trigger_sales_report_in_background(
+                report_date=report_date,
+                channel_id=channel_id,
+                triggered_by=f"<@{user_id}> (@mention)",
+            )
+    return {"ok": True}
+
+
+async def slack_events_endpoint(request: Request) -> JSONResponse:
+    """Handle Slack Events API (URL verification + `@bot sales report` mentions)."""
+    raw_body = (await request.body()).decode("utf-8", errors="replace")
+    try:
+        payload = json.loads(raw_body)
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "Malformed JSON payload."}, status_code=400)
+
+    auth_err = _verify_slack_http_request(raw_body, request)
+    if auth_err is not None:
+        return auth_err
+
+    return JSONResponse(_process_slack_event_payload(payload))
 
 
 async def create_refund_request_endpoint(request: Request) -> JSONResponse:
@@ -224,13 +366,56 @@ async def get_refund_request_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(result, status_code=status_code)
 
 
+async def get_daily_sales_report_endpoint(request: Request) -> JSONResponse:
+    """HTTP bridge (for n8n or dashboards) to fetch daily sales analytics JSON."""
+    if not _verify_bearer_token(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+
+    report_date = request.query_params.get("date", "")
+    result = await run_in_threadpool(generate_daily_sales_report, report_date)
+    status_code = 200 if result.get("success") else 400
+    return JSONResponse(result, status_code=status_code)
+
+
+async def post_daily_sales_report_endpoint(request: Request) -> JSONResponse:
+    """HTTP bridge (for n8n or manual triggers) to generate and post daily sales report to Slack."""
+    if not _verify_bearer_token(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+
+    body: dict[str, Any] = {}
+    raw = await request.body()
+    if raw:
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                return JSONResponse({"error": "JSON object expected."}, status_code=400)
+            body = parsed
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+
+    report_date = str(body.get("date") or body.get("report_date") or "")
+    channel_id = str(body.get("channel_id") or "")
+    triggered_by = str(body.get("triggered_by") or "http-api")
+
+    result = await run_in_threadpool(
+        send_daily_sales_report_to_slack,
+        report_date=report_date,
+        channel_id=channel_id,
+        triggered_by=triggered_by,
+    )
+    status_code = 200 if result.get("success") else 400
+    return JSONResponse(result, status_code=status_code)
+
+
 def create_webhook_app() -> Starlette:
-    """Build the Starlette ASGI app for Slack interactivity and chatbot bridge routes."""
+    """Build the Starlette ASGI app for Slack interactivity, commands, and HTTP bridge routes."""
     return Starlette(
         debug=False,
         routes=[
             Route("/health", health_endpoint, methods=["GET"]),
             Route("/slack/interactivity", slack_interactivity_endpoint, methods=["POST"]),
+            Route("/slack/commands", slack_commands_endpoint, methods=["POST"]),
+            Route("/slack/events", slack_events_endpoint, methods=["POST"]),
             Route("/api/refund-requests", create_refund_request_endpoint, methods=["POST"]),
             Route("/api/refund-requests", get_refund_request_endpoint, methods=["GET"]),
             Route(
@@ -238,6 +423,8 @@ def create_webhook_app() -> Starlette:
                 get_refund_request_endpoint,
                 methods=["GET"],
             ),
+            Route("/api/reports/daily-sales", get_daily_sales_report_endpoint, methods=["GET"]),
+            Route("/api/reports/daily-sales", post_daily_sales_report_endpoint, methods=["POST"]),
         ],
     )
 
@@ -248,7 +435,7 @@ app = create_webhook_app()
 def start_slack_socket_mode() -> SocketModeClient | None:
     """
     If SLACK_APP_TOKEN (xapp-...) is configured, connect to Slack Socket Mode
-    so interactive Approve/Reject buttons work without ngrok/cloudflared.
+    so interactive buttons, slash commands, and @mentions work without ngrok/cloudflared.
     """
     if not SLACK_APP_TOKEN or not SLACK_BOT_TOKEN:
         return None
@@ -259,13 +446,22 @@ def start_slack_socket_mode() -> SocketModeClient | None:
     )
 
     def _listener(sm_client: SocketModeClient, req: SocketModeRequest):
+        if req.type == "slash_commands" and isinstance(req.payload, dict):
+            ack_payload = _process_slack_slash_command(req.payload)
+            sm_client.send_socket_mode_response(
+                SocketModeResponse(envelope_id=req.envelope_id, payload=ack_payload)
+            )
+            return
+
         sm_client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
         if req.type == "interactive" and isinstance(req.payload, dict):
             _process_slack_interaction_payload(req.payload)
+        elif req.type == "events_api" and isinstance(req.payload, dict):
+            _process_slack_event_payload(req.payload)
 
     client.socket_mode_request_listeners.append(_listener)
     client.connect()
-    log.info("🔌 Slack Socket Mode connected for interactive refund approvals.")
+    log.info("🔌 Slack Socket Mode connected for refund approvals & sales reports.")
     return client
 
 
@@ -289,10 +485,17 @@ def main():
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     socket_client = start_slack_socket_mode()
+    sales_scheduler = None
+    if ENABLE_SALES_REPORT_SCHEDULER:
+        sales_scheduler = create_sales_report_scheduler()
+        sales_scheduler.start()
+
     log.info("🌐 Starting Slack/eCommerce webhook server on http://%s:%d", WEBHOOK_HOST, WEBHOOK_PORT)
     try:
         uvicorn.run(app, host=WEBHOOK_HOST, port=WEBHOOK_PORT, log_level="info")
     finally:
+        if sales_scheduler is not None:
+            sales_scheduler.shutdown(wait=False)
         if socket_client is not None:
             socket_client.close()
 

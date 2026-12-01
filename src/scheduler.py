@@ -13,11 +13,17 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
 from src.config import (
+    ENABLE_SALES_REPORT_SCHEDULER,
+    SALES_REPORT_HOUR,
+    SALES_REPORT_MINUTE,
+    SCHEDULE_EVENING_HOUR,
+    SCHEDULE_EVENING_MINUTE,
+    SCHEDULE_MORNING_HOUR,
+    SCHEDULE_MORNING_MINUTE,
     TIMEZONE,
-    SCHEDULE_MORNING_HOUR, SCHEDULE_MORNING_MINUTE,
-    SCHEDULE_EVENING_HOUR, SCHEDULE_EVENING_MINUTE,
 )
 from src.tools.report_builder import build_and_save_report
+from src.tools.sales_report_tools import send_daily_sales_report_to_slack
 
 log = logging.getLogger("scheduler")
 
@@ -66,6 +72,61 @@ def run_evening_report():
         log.exception("💥 Unexpected error in evening report job: %s", exc)
 
 
+def run_daily_sales_report():
+    """Called by APScheduler at 23:59 (11:59 PM) to post the daily sales report to Slack."""
+    log.info("⏰ Scheduler: generating daily eCommerce sales report…")
+    try:
+        result = send_daily_sales_report_to_slack(triggered_by="scheduler (23:59)")
+        if result.get("success"):
+            report = result.get("report") or {}
+            financials = report.get("financials") or {}
+            orders = report.get("orders") or {}
+            log.info(
+                "✅ Daily sales report posted to Slack (%s) — %d orders · net revenue %.2f %s",
+                result.get("slack", {}).get("channel", ""),
+                orders.get("active_orders", 0),
+                float(financials.get("net_revenue", 0.0)),
+                report.get("currency", "USD"),
+            )
+        else:
+            log.error("❌ Daily sales report failed: %s", result.get("error"))
+    except Exception as exc:
+        log.exception("💥 Unexpected error in daily sales report job: %s", exc)
+
+
+def _add_sales_report_job(scheduler: BackgroundScheduler, tz: ZoneInfo) -> None:
+    if not ENABLE_SALES_REPORT_SCHEDULER:
+        log.info("⏸️  Sales report scheduler disabled (ENABLE_SALES_REPORT_SCHEDULER=false).")
+        return
+
+    scheduler.add_job(
+        run_daily_sales_report,
+        trigger=CronTrigger(
+            hour=SALES_REPORT_HOUR,
+            minute=SALES_REPORT_MINUTE,
+            timezone=tz,
+        ),
+        id="daily_sales_report",
+        name="Nightly eCommerce Daily Sales Report",
+        replace_existing=True,
+        misfire_grace_time=300,
+    )
+    log.info(
+        "📊 Daily sales report scheduled at %02d:%02d (%s)",
+        SALES_REPORT_HOUR,
+        SALES_REPORT_MINUTE,
+        TIMEZONE,
+    )
+
+
+def create_sales_report_scheduler() -> BackgroundScheduler:
+    """Create a lightweight scheduler containing ONLY the nightly sales report job."""
+    tz = ZoneInfo(TIMEZONE)
+    scheduler = BackgroundScheduler(timezone=tz)
+    _add_sales_report_job(scheduler, tz)
+    return scheduler
+
+
 # ── Scheduler Setup ───────────────────────────────────────────────────────────
 
 def create_scheduler() -> BackgroundScheduler:
@@ -105,10 +166,13 @@ def create_scheduler() -> BackgroundScheduler:
         misfire_grace_time=300,
     )
 
+    _add_sales_report_job(scheduler, tz)
+
     log.info(
-        "📅 Scheduler configured — morning %02d:%02d · evening %02d:%02d (%s)",
+        "📅 Scheduler configured — morning %02d:%02d · evening %02d:%02d · sales %02d:%02d (%s)",
         SCHEDULE_MORNING_HOUR, SCHEDULE_MORNING_MINUTE,
         SCHEDULE_EVENING_HOUR, SCHEDULE_EVENING_MINUTE,
+        SALES_REPORT_HOUR, SALES_REPORT_MINUTE,
         TIMEZONE,
     )
 

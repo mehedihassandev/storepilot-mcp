@@ -38,12 +38,17 @@ from src.tools.refund_tools import (
     list_refund_requests as query_refund_requests,
     request_refund as create_refund_request,
 )
+from src.tools.sales_report_tools import (
+    generate_daily_sales_report as build_daily_sales_report,
+    send_daily_sales_report_to_slack as post_daily_sales_report,
+)
 from src.config import (
     GITHUB_REPOS,
     MONGODB_DB_NAME,
     MONGODB_URI,
     SLACK_CHANNEL_IDS,
     SLACK_REFUND_CHANNEL_ID,
+    SLACK_SALES_REPORT_CHANNEL_ID,
 )
 
 # ── FastMCP server instance ───────────────────────────────────────────────────
@@ -329,6 +334,32 @@ def list_refund_requests(status: str = "pending_approval", limit: int = 20) -> d
     return query_refund_requests(status=status, limit=limit)
 
 
+@mcp.tool()
+def get_daily_sales_report(report_date: str = "") -> dict:
+    """
+    Generate a standard daily eCommerce sales & refund report from MongoDB
+    (products sold, top product, top category, gross sales, total refunds,
+    net revenue, approved/rejected/pending refund counts).
+
+    Args:
+        report_date: Optional 'YYYY-MM-DD', 'today' (default), or 'yesterday'.
+    """
+    return build_daily_sales_report(report_date=report_date)
+
+
+@mcp.tool()
+def send_daily_sales_report(report_date: str = "", channel_id: str = "") -> dict:
+    """
+    Generate the daily eCommerce sales & refund report and post it to the
+    configured Slack sales report channel.
+    """
+    return post_daily_sales_report(
+        report_date=report_date,
+        channel_id=channel_id,
+        triggered_by="mcp-tool",
+    )
+
+
 # ════════════════════════════════════════════════════════════════════════════
 #  SERVER HEALTH
 # ════════════════════════════════════════════════════════════════════════════
@@ -340,13 +371,14 @@ def server_health() -> dict:
     Returns configured Slack channels, GitHub repos, and MongoDB status.
     """
     return {
-        "status":                "ok",
-        "server":                "ecommerce-nextjs-mcp",
-        "slack_channels":        SLACK_CHANNEL_IDS,
-        "slack_refund_channel":  SLACK_REFUND_CHANNEL_ID,
-        "github_repos":          GITHUB_REPOS,
-        "mongodb_configured":    bool(MONGODB_URI),
-        "mongodb_database":      MONGODB_DB_NAME if MONGODB_URI else None,
+        "status":                     "ok",
+        "server":                     "ecommerce-nextjs-mcp",
+        "slack_channels":             SLACK_CHANNEL_IDS,
+        "slack_refund_channel":       SLACK_REFUND_CHANNEL_ID,
+        "slack_sales_report_channel": SLACK_SALES_REPORT_CHANNEL_ID,
+        "github_repos":               GITHUB_REPOS,
+        "mongodb_configured":         bool(MONGODB_URI),
+        "mongodb_database":           MONGODB_DB_NAME if MONGODB_URI else None,
         "tools_available": [
             "get_slack_messages",
             "get_all_slack_messages",
@@ -367,6 +399,8 @@ def server_health() -> dict:
             "request_refund",
             "get_refund_status",
             "list_refund_requests",
+            "get_daily_sales_report",
+            "send_daily_sales_report",
             "server_health",
         ],
     }
